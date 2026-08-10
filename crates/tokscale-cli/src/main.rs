@@ -6472,8 +6472,13 @@ fn run_headless_command(
 }
 
 #[cfg(test)]
+mod test_env;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::test_env::EnvGuard;
     use clap::Parser;
     use reqwest::StatusCode;
     use tokscale_core::{
@@ -8087,14 +8092,10 @@ mod tests {
         // path moves to `~/.config/tokscale/`, so without the legacy fallback
         // load_star_cache returns None and the user gets re-prompted to star
         // the repo even though they already starred it.
-        use std::env;
         let temp = tempfile::TempDir::new().unwrap();
-        let prev_home = env::var_os("HOME");
-        let prev_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let mut env_guard = EnvGuard::capture(&["HOME", "TOKSCALE_CONFIG_DIR"]);
+        env_guard.set("HOME", temp.path());
+        env_guard.remove("TOKSCALE_CONFIG_DIR");
 
         let legacy_dir = temp.path().join("Library/Application Support/tokscale");
         std::fs::create_dir_all(&legacy_dir).unwrap();
@@ -8115,17 +8116,6 @@ mod tests {
         let cache = cache.unwrap();
         assert_eq!(cache.username, "junhoyeo");
         assert!(cache.has_starred);
-
-        unsafe {
-            match prev_home {
-                Some(v) => env::set_var("HOME", v),
-                None => env::remove_var("HOME"),
-            }
-            match prev_override {
-                Some(v) => env::set_var("TOKSCALE_CONFIG_DIR", v),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]
@@ -8135,15 +8125,11 @@ mod tests {
         // Same hermeticity contract as the Settings test: TOKSCALE_CONFIG_DIR
         // must isolate the test/CI/sandbox profile from the real user's
         // legacy macOS star-cache.json.
-        use std::env;
         let temp = tempfile::TempDir::new().unwrap();
         let legacy_root = tempfile::TempDir::new().unwrap();
-        let prev_home = env::var_os("HOME");
-        let prev_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", legacy_root.path());
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let mut env_guard = EnvGuard::capture(&["HOME", "TOKSCALE_CONFIG_DIR"]);
+        env_guard.set("HOME", legacy_root.path());
+        env_guard.set("TOKSCALE_CONFIG_DIR", temp.path());
 
         let legacy_dir = legacy_root
             .path()
@@ -8159,17 +8145,6 @@ mod tests {
             load_star_cache("junhoyeo").is_none(),
             "override must not leak the legacy star-cache hit"
         );
-
-        unsafe {
-            match prev_home {
-                Some(v) => env::set_var("HOME", v),
-                None => env::remove_var("HOME"),
-            }
-            match prev_override {
-                Some(v) => env::set_var("TOKSCALE_CONFIG_DIR", v),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]

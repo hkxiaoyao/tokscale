@@ -591,6 +591,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::test_env::EnvGuard;
     use std::path::PathBuf;
 
     #[test]
@@ -639,14 +641,10 @@ mod tests {
         // settings.json. Existing macOS users upgrading to the unified
         // path must keep the theme + scanner settings they already have
         // under `~/Library/Application Support/tokscale/`.
-        use std::env;
         let temp = tempfile::TempDir::new().unwrap();
-        let prev_home = env::var_os("HOME");
-        let prev_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let mut env_guard = EnvGuard::capture(&["HOME", "TOKSCALE_CONFIG_DIR"]);
+        env_guard.set("HOME", temp.path());
+        env_guard.remove("TOKSCALE_CONFIG_DIR");
 
         let legacy_dir = temp.path().join("Library/Application Support/tokscale");
         fs::create_dir_all(&legacy_dir).unwrap();
@@ -663,17 +661,6 @@ mod tests {
         let loaded = Settings::load();
         assert_eq!(loaded.color_palette, "halloween");
         assert_eq!(loaded.default_clients, vec!["opencode".to_string()]);
-
-        unsafe {
-            match prev_home {
-                Some(v) => env::set_var("HOME", v),
-                None => env::remove_var("HOME"),
-            }
-            match prev_override {
-                Some(v) => env::set_var("TOKSCALE_CONFIG_DIR", v),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]
@@ -684,15 +671,11 @@ mod tests {
         // tests, and isolated profiles MUST NOT silently inherit theme /
         // scanner / defaultClients from `~/Library/Application Support/`
         // when the user explicitly pinned a config root.
-        use std::env;
         let temp = tempfile::TempDir::new().unwrap();
         let legacy_root = tempfile::TempDir::new().unwrap();
-        let prev_home = env::var_os("HOME");
-        let prev_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", legacy_root.path());
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let mut env_guard = EnvGuard::capture(&["HOME", "TOKSCALE_CONFIG_DIR"]);
+        env_guard.set("HOME", legacy_root.path());
+        env_guard.set("TOKSCALE_CONFIG_DIR", temp.path());
 
         let legacy_dir = legacy_root
             .path()
@@ -714,17 +697,6 @@ mod tests {
             loaded.default_clients.is_empty(),
             "override must not leak defaultClients from the legacy macOS path"
         );
-
-        unsafe {
-            match prev_home {
-                Some(v) => env::set_var("HOME", v),
-                None => env::remove_var("HOME"),
-            }
-            match prev_override {
-                Some(v) => env::set_var("TOKSCALE_CONFIG_DIR", v),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]

@@ -1853,17 +1853,10 @@ fn default_clients() -> Vec<String> {
 mod tests {
     use super::*;
     use serial_test::serial;
-    use std::env;
     use tempfile::TempDir;
 
-    fn restore_env_var(key: &str, value: Option<std::ffi::OsString>) {
-        unsafe {
-            match value {
-                Some(value) => env::set_var(key, value),
-                None => env::remove_var(key),
-            }
-        }
-    }
+    #[cfg(unix)]
+    use crate::test_env::EnvGuard;
 
     // ========== format_tokens_short tests ==========
 
@@ -2081,18 +2074,18 @@ mod tests {
         );
     }
 
+    // The fallback remains live on Windows. This regression is Unix-only because
+    // the canonical Windows config root is not env-redirectable without also
+    // disabling the legacy probes; Windows coverage is knowingly absent here.
+    #[cfg(unix)]
     #[test]
     #[serial]
     fn font_cache_reads_legacy_path_when_canonical_missing() {
         let temp_home = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        let previous_xdg_config = env::var_os("XDG_CONFIG_HOME");
-        unsafe {
-            env::set_var("HOME", temp_home.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-            env::remove_var("XDG_CONFIG_HOME");
-        }
+        let mut env_guard = EnvGuard::capture(&["HOME", "TOKSCALE_CONFIG_DIR", "XDG_CONFIG_HOME"]);
+        env_guard.set("HOME", temp_home.path());
+        env_guard.remove("TOKSCALE_CONFIG_DIR");
+        env_guard.remove("XDG_CONFIG_HOME");
 
         let legacy_path = temp_home
             .path()
@@ -2107,10 +2100,6 @@ mod tests {
         assert_eq!(resolved, legacy_path);
         assert!(!canonical_path.exists());
         assert_eq!(fs::read(&resolved).unwrap(), b"legacy-font-bytes");
-
-        restore_env_var("HOME", previous_home);
-        restore_env_var("TOKSCALE_CONFIG_DIR", previous_override);
-        restore_env_var("XDG_CONFIG_HOME", previous_xdg_config);
     }
 
     // ========== format_model_name tests ==========

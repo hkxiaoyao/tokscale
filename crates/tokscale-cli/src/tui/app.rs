@@ -2586,10 +2586,11 @@ mod tests {
     use crate::commands::usage::{
         UsageAccount, UsageFetchDiagnostic, UsageFetchReport, UsageMetric, UsageOutput,
     };
+    use crate::test_env::EnvGuard;
     use crate::tui::data::{DailyModelInfo, DailySourceInfo, ModelUsage, TokenBreakdown};
     use chrono::{NaiveDate, NaiveDateTime};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::{env, fs};
+    use std::fs;
 
     #[test]
     fn test_tab_all() {
@@ -2884,10 +2885,7 @@ mod tests {
     #[serial_test::serial]
     fn app_uses_saved_theme_when_cli_theme_is_absent() {
         let temp = tempfile::TempDir::new().unwrap();
-        let previous_config_dir = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let _config_guard = EnvGuard::config_dir(temp.path());
         fs::write(
             temp.path().join("settings.json"),
             r#"{"colorPalette":"halloween"}"#,
@@ -2906,12 +2904,6 @@ mod tests {
         };
         let app = App::new_with_cached_data(config, None).unwrap();
 
-        unsafe {
-            match previous_config_dir {
-                Some(value) => env::set_var("TOKSCALE_CONFIG_DIR", value),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
         assert_eq!(app.theme.name, ThemeName::Halloween);
     }
 
@@ -2919,10 +2911,7 @@ mod tests {
     #[serial_test::serial]
     fn app_explicit_cli_theme_overrides_saved_theme() {
         let temp = tempfile::TempDir::new().unwrap();
-        let previous_config_dir = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let _config_guard = EnvGuard::config_dir(temp.path());
         fs::write(
             temp.path().join("settings.json"),
             r#"{"colorPalette":"halloween"}"#,
@@ -2941,12 +2930,6 @@ mod tests {
         };
         let app = App::new_with_cached_data(config, None).unwrap();
 
-        unsafe {
-            match previous_config_dir {
-                Some(value) => env::set_var("TOKSCALE_CONFIG_DIR", value),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
         assert_eq!(app.theme.name, ThemeName::Blue);
     }
 
@@ -4173,7 +4156,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_fetches_usage() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let _config_guard = EnvGuard::config_dir(temp_dir.path());
         let mut app = make_app();
         app.usage_fetcher = sample_usage_fetcher;
         app.current_tab = Tab::Usage;
@@ -4195,7 +4181,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_reports_fetch_failure_diagnostic() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let _config_guard = EnvGuard::config_dir(temp_dir.path());
         let mut app = make_app();
         app.usage_fetcher = failing_usage_fetcher;
         app.current_tab = Tab::Usage;
@@ -4212,7 +4201,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_keeps_partial_fetch_diagnostic() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let _config_guard = EnvGuard::config_dir(temp_dir.path());
         let mut app = make_app();
         app.usage_fetcher = partial_usage_fetcher;
         app.current_tab = Tab::Usage;

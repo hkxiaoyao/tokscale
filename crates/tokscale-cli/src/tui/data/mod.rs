@@ -400,61 +400,6 @@ impl DataLoader {
         self.aggregate_messages(messages, group_by)
     }
 
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn load_with_pricing(
-        &self,
-        enabled_clients: &[ClientId],
-        group_by: &GroupBy,
-        include_synthetic: bool,
-        pricing: &tokscale_core::pricing::PricingService,
-    ) -> Result<UsageData> {
-        let home = crate::paths::home_dir()
-            .ok_or_else(|| anyhow::anyhow!("Could not find home directory"))?
-            .to_string_lossy()
-            .to_string();
-
-        let mut sources: Vec<String> = enabled_clients
-            .iter()
-            .map(|client| client.as_str().to_string())
-            .collect();
-        if include_synthetic {
-            sources.push("synthetic".to_string());
-        }
-
-        let opts = LocalParseOptions {
-            home_dir: Some(home),
-            clients: Some(sources),
-            since: self.since.clone(),
-            until: self.until.clone(),
-            year: self.year.clone(),
-            use_env_roots: false,
-            scanner_settings: data_loader_scanner_settings(),
-        };
-
-        let messages = if Handle::try_current().is_ok() {
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    let rt = Runtime::new().map_err(|e| e.to_string())?;
-                    rt.block_on(tokscale_core::parse_local_unified_messages_with_pricing(
-                        opts,
-                        Some(pricing),
-                    ))
-                })
-                .join()
-                .unwrap_or_else(|_| Err("data loader thread panicked".to_string()))
-            })
-        } else {
-            Runtime::new()?.block_on(tokscale_core::parse_local_unified_messages_with_pricing(
-                opts,
-                Some(pricing),
-            ))
-        }
-        .map_err(anyhow::Error::msg)?;
-
-        self.aggregate_messages(messages, group_by)
-    }
-
     fn aggregate_messages(
         &self,
         messages: Vec<UnifiedMessage>,
@@ -1418,13 +1363,13 @@ pub fn find_peak_hour(hourly: &[HourlyUsage]) -> Option<(u32, u64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_env::EnvGuard;
     use serial_test::serial;
     use std::collections::HashMap;
-    use std::env;
     use std::fs;
     use tempfile::TempDir;
     use tokio::runtime::{Handle, Runtime};
-    use tokscale_core::parse_local_unified_messages_with_pricing;
+    use tokscale_core::parse_local_unified_messages_with_pricing_uncached;
     use tokscale_core::pricing::{ModelPricing, PricingService};
     use tokscale_core::TokenBreakdown as CoreTokenBreakdown;
 
@@ -1496,7 +1441,7 @@ mod tests {
 
         let opts = LocalParseOptions {
             home_dir: Some(home),
-            use_env_roots: true,
+            use_env_roots: false,
             clients: Some(sources),
             since: loader.since.clone(),
             until: loader.until.clone(),
@@ -1508,13 +1453,17 @@ mod tests {
             std::thread::scope(|s| {
                 s.spawn(|| {
                     let rt = Runtime::new().map_err(|e| e.to_string())?;
-                    rt.block_on(parse_local_unified_messages_with_pricing(opts, pricing))
+                    rt.block_on(parse_local_unified_messages_with_pricing_uncached(
+                        opts, pricing,
+                    ))
                 })
                 .join()
                 .unwrap_or_else(|_| Err("data loader thread panicked".to_string()))
             })
         } else {
-            Runtime::new()?.block_on(parse_local_unified_messages_with_pricing(opts, pricing))
+            Runtime::new()?.block_on(parse_local_unified_messages_with_pricing_uncached(
+                opts, pricing,
+            ))
         }
         .map_err(anyhow::Error::msg)?;
 
@@ -2536,7 +2485,7 @@ mod tests {
     #[serial]
     fn test_data_loader_loads_agent_usage_from_roocode_files() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
+        let mut env_guard = EnvGuard::capture(&["HOME"]);
         let task_root = temp_dir
             .path()
             .join(".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks");
@@ -2605,9 +2554,7 @@ after"#,
         )
         .unwrap();
 
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        env_guard.set("HOME", temp_dir.path());
 
         let pricing = test_pricing_service();
         let loader = DataLoader::new(None);
@@ -2678,19 +2625,13 @@ after"#,
         assert_eq!(usage.agents[1].message_count, 2);
         assert_cost_matches(usage.agents[1].cost, reviewer_expected);
         assert_eq!(usage.agents[1].tokens.total(), 147_000);
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_data_loader_keeps_synthetic_gateway_messages_under_original_client() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_xdg_data_home = env::var_os("XDG_DATA_HOME");
+        let mut env_guard = EnvGuard::capture(&["HOME", "XDG_DATA_HOME"]);
         let message_dir = temp_dir
             .path()
             .join(".local/share/opencode/storage/message/project-1");
@@ -2701,10 +2642,8 @@ after"#,
         )
         .unwrap();
 
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("XDG_DATA_HOME");
-        }
+        env_guard.set("HOME", temp_dir.path());
+        env_guard.remove("XDG_DATA_HOME");
 
         let pricing = test_pricing_service();
         let loader = DataLoader::new(None);
@@ -2738,15 +2677,6 @@ after"#,
         assert_eq!(usage.models[0].model, "deepseek-v3-0324");
         assert_eq!(usage.models[0].tokens.total(), 15);
         assert_cost_matches(usage.models[0].cost, expected_cost);
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_xdg_data_home {
-            Some(path) => unsafe { env::set_var("XDG_DATA_HOME", path) },
-            None => unsafe { env::remove_var("XDG_DATA_HOME") },
-        }
     }
 
     #[test]
