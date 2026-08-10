@@ -961,9 +961,64 @@ pub fn save_cached_data(
 mod tests {
     use super::*;
     use serial_test::serial;
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{env, fs};
     use tempfile::TempDir;
+
+    /// Environment variables are process-global, so every cache test captures
+    /// and restores the complete path-resolution set. Dropping this guard on
+    /// unwind is what keeps a failed test from poisoning the next serial test
+    /// with a deleted temporary HOME.
+    struct TestEnvGuard(Vec<(&'static str, Option<OsString>)>);
+
+    impl TestEnvGuard {
+        fn new() -> Self {
+            Self(
+                ["HOME", "XDG_CONFIG_HOME", "TOKSCALE_CONFIG_DIR"]
+                    .into_iter()
+                    .map(|key| (key, std::env::var_os(key)))
+                    .collect(),
+            )
+        }
+
+        fn set(&self, key: &'static str, value: impl AsRef<OsStr>) {
+            unsafe { std::env::set_var(key, value) };
+        }
+
+        fn remove(&self, key: &'static str) {
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+
+    impl Drop for TestEnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    fn isolated_env(home: &TempDir) -> TestEnvGuard {
+        let env = TestEnvGuard::new();
+        env.set("HOME", home.path());
+        env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
+        env.remove("TOKSCALE_CONFIG_DIR");
+        env
+    }
+
+    fn isolated_env_with_config(home: &TempDir, config: &TempDir) -> TestEnvGuard {
+        let env = TestEnvGuard::new();
+        env.set("HOME", home.path());
+        env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
+        env.set("TOKSCALE_CONFIG_DIR", config.path());
+        env
+    }
 
     /// Build a unified filter set. Pass `synthetic=true` to include
     /// `ClientFilter::Synthetic` as a set member (the new way to express
@@ -1151,10 +1206,7 @@ mod tests {
     #[serial]
     fn load_cache_misses_when_report_scope_differs() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1202,23 +1254,13 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &filtered_scope),
             CacheResult::Fresh(_)
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn save_cached_data_writes_report_scope() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let _env = isolated_env(&temp_dir);
 
         let clients = make_filters(&[ClientFilter::Claude], false);
         let scope = CacheReportScope::new(
@@ -1240,25 +1282,13 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &CacheReportScope::default()),
             CacheResult::Miss
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
     }
 
     #[test]
     #[serial]
     fn old_cache_without_report_scope_is_stale_for_unfiltered_scope() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1296,21 +1326,13 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &filtered_scope),
             CacheResult::Miss
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_misses_for_legacy_schema_without_group_by() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1338,21 +1360,13 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &CacheReportScope::default()),
             CacheResult::Miss
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_misses_when_group_by_differs() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1386,21 +1400,13 @@ mod tests {
             ),
             CacheResult::Miss
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_stale_legacy_daily_models_without_display_fields() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1463,21 +1469,13 @@ mod tests {
                 other_variant_name(&other)
             ),
         }
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_reads_source_breakdown_from_current_schema() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1584,21 +1582,13 @@ mod tests {
                 other_variant_name(&other)
             ),
         }
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_stale_legacy_hourly_models_without_display_fields() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1660,21 +1650,13 @@ mod tests {
             }
             other => panic!("expected cache data, got {:?}", other_variant_name(&other)),
         }
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
     #[serial]
     fn test_load_cache_legacy_empty_client_falls_back_to_unknown() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1741,25 +1723,14 @@ mod tests {
                 other_variant_name(&other)
             ),
         }
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
     }
 
     #[test]
+    #[cfg(unix)]
     #[serial]
     fn load_cache_falls_back_to_legacy_dot_cache_path() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        let previous_xdg_config_home = env::var_os("XDG_CONFIG_HOME");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-            env::set_var("XDG_CONFIG_HOME", temp_dir.path().join(".xdg-config"));
-        }
+        let _env = isolated_env(&temp_dir);
 
         let legacy_path = temp_dir.path().join(".cache/tokscale/tui-data-cache.json");
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
@@ -1791,19 +1762,6 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &CacheReportScope::default()),
             CacheResult::Fresh(_)
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
-        match previous_xdg_config_home {
-            Some(value) => unsafe { env::set_var("XDG_CONFIG_HOME", value) },
-            None => unsafe { env::remove_var("XDG_CONFIG_HOME") },
-        }
     }
 
     #[test]
@@ -1811,12 +1769,7 @@ mod tests {
     fn load_cache_skips_legacy_when_overridden() {
         let temp_dir = TempDir::new().unwrap();
         let override_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::set_var("TOKSCALE_CONFIG_DIR", override_dir.path());
-        }
+        let _env = isolated_env_with_config(&temp_dir, &override_dir);
 
         let legacy_path = temp_dir.path().join(".cache/tokscale/tui-data-cache.json");
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
@@ -1848,27 +1801,13 @@ mod tests {
             load_cache(&clients, &GroupBy::Model, &CacheReportScope::default()),
             CacheResult::Miss
         ));
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
     }
 
     #[test]
     #[serial]
     fn save_cached_data_does_not_delete_destination() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let _env = isolated_env(&temp_dir);
 
         let cache_path = cache_file().unwrap();
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -1914,15 +1853,6 @@ mod tests {
         assert!(metadata.is_file());
         let saved: CachedTUIData = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
         assert!(saved.timestamp >= old_timestamp);
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
     }
 
     fn other_variant_name(result: &CacheResult) -> &'static str {
@@ -1957,12 +1887,7 @@ mod tests {
     #[serial]
     fn warm_cache_round_trip_under_canonical_key_is_fresh() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let _env = isolated_env(&temp_dir);
 
         let enabled = ClientFilter::default_set();
         let scope = CacheReportScope::default();
@@ -1986,15 +1911,6 @@ mod tests {
             "expected Fresh after writing with TUI_DEFAULT_GROUP_BY, got {}",
             other_variant_name(&result)
         );
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
     }
 
     /// Documents the historical bug as a frozen regression: writing with
@@ -2006,12 +1922,7 @@ mod tests {
     #[serial]
     fn pre_fix_writer_key_misses_under_canonical_reader_key() {
         let temp_dir = TempDir::new().unwrap();
-        let previous_home = env::var_os("HOME");
-        let previous_override = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("HOME", temp_dir.path());
-            env::remove_var("TOKSCALE_CONFIG_DIR");
-        }
+        let _env = isolated_env(&temp_dir);
 
         let enabled = ClientFilter::default_set();
         let scope = CacheReportScope::default();
@@ -2031,14 +1942,5 @@ mod tests {
             "expected Miss when reader uses TUI_DEFAULT_GROUP_BY and writer used GroupBy::default(), got {}",
             other_variant_name(&result)
         );
-
-        match previous_home {
-            Some(home) => unsafe { env::set_var("HOME", home) },
-            None => unsafe { env::remove_var("HOME") },
-        }
-        match previous_override {
-            Some(value) => unsafe { env::set_var("TOKSCALE_CONFIG_DIR", value) },
-            None => unsafe { env::remove_var("TOKSCALE_CONFIG_DIR") },
-        }
     }
 }
