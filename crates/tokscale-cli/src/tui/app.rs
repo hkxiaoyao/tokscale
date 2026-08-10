@@ -4137,7 +4137,10 @@ mod tests {
     // ── handle_key_event: theme ─────────────────────────────────────
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_theme_cycle() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         let initial_theme = app.theme.name;
 

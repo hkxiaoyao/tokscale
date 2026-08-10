@@ -32,33 +32,10 @@ pub struct DisplayNamesConfig {
     pub clients: HashMap<String, String>,
 }
 
-const CONFIG_FILENAME: &str = "config.toml";
-
 impl TokscaleConfig {
-    /// Resolve the TOML widget config without colliding with the legacy
-    /// `~/.tokscale/` directory used by other clients. Existing users with a
-    /// `~/.tokscale` file keep that path; once it is a directory, the unified
-    /// config root owns the fallback file instead.
-    fn config_path_for_home(home: &Path) -> PathBuf {
-        let legacy = home.join(".tokscale");
-        if legacy.is_dir() {
-            home.join(".config").join("tokscale").join(CONFIG_FILENAME)
-        } else {
-            legacy
-        }
-    }
-
-    fn config_path_for_override(config_dir: &Path) -> PathBuf {
-        config_dir.join(CONFIG_FILENAME)
-    }
-
+    #[cfg(not(test))]
     fn config_path() -> Option<PathBuf> {
-        if let Some(config_dir) = std::env::var_os("TOKSCALE_CONFIG_DIR") {
-            if !config_dir.is_empty() {
-                return Some(Self::config_path_for_override(Path::new(&config_dir)));
-            }
-        }
-        crate::paths::home_dir().map(|home| Self::config_path_for_home(&home))
+        crate::paths::home_dir().map(|home| home.join(".tokscale"))
     }
 
     fn load_from_path(path: &Path) -> Self {
@@ -70,10 +47,20 @@ impl TokscaleConfig {
 
     pub fn load() -> &'static TokscaleConfig {
         CONFIG.get_or_init(|| {
-            Self::config_path()
-                .as_deref()
-                .map(Self::load_from_path)
-                .unwrap_or_default()
+            // Keep unit tests deterministic at the irreversible OnceLock
+            // boundary. Parser and widget-injection tests exercise disk/config
+            // behavior through explicit values without reading ambient files.
+            #[cfg(test)]
+            {
+                Self::default()
+            }
+            #[cfg(not(test))]
+            {
+                Self::config_path()
+                    .as_deref()
+                    .map(Self::load_from_path)
+                    .unwrap_or_default()
+            }
         })
     }
 
@@ -143,34 +130,6 @@ claude = "My Claude"
             Some(Color::Rgb(18, 52, 86))
         );
         assert_eq!(config.get_client_display_name("CLAUDE"), Some("My Claude"));
-    }
-
-    #[test]
-    fn config_path_keeps_legacy_file_when_no_directory_conflict_exists() {
-        let temp = TempDir::new().unwrap();
-        assert_eq!(
-            TokscaleConfig::config_path_for_home(temp.path()),
-            temp.path().join(".tokscale")
-        );
-    }
-
-    #[test]
-    fn config_path_uses_unified_fallback_when_legacy_path_is_a_directory() {
-        let temp = TempDir::new().unwrap();
-        fs::create_dir(temp.path().join(".tokscale")).unwrap();
-        assert_eq!(
-            TokscaleConfig::config_path_for_home(temp.path()),
-            temp.path().join(".config/tokscale/config.toml")
-        );
-    }
-
-    #[test]
-    fn config_path_override_uses_config_root_without_reading_home() {
-        let temp = TempDir::new().unwrap();
-        assert_eq!(
-            TokscaleConfig::config_path_for_override(temp.path()),
-            temp.path().join("config.toml")
-        );
     }
 
     #[test]
