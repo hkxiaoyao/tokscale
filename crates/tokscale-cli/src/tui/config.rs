@@ -33,6 +33,7 @@ pub struct DisplayNamesConfig {
 }
 
 impl TokscaleConfig {
+    #[cfg(not(test))]
     fn config_path() -> Option<PathBuf> {
         crate::paths::home_dir().map(|h| h.join(".tokscale"))
     }
