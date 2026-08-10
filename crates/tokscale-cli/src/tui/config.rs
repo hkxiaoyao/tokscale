@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-#[cfg(not(test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ratatui::style::Color;
@@ -34,32 +32,48 @@ pub struct DisplayNamesConfig {
     pub clients: HashMap<String, String>,
 }
 
+const CONFIG_FILENAME: &str = "config.toml";
+
 impl TokscaleConfig {
-    #[cfg(not(test))]
-    fn config_path() -> Option<PathBuf> {
-        crate::paths::home_dir().map(|h| h.join(".tokscale"))
+    /// Resolve the TOML widget config without colliding with the legacy
+    /// `~/.tokscale/` directory used by other clients. Existing users with a
+    /// `~/.tokscale` file keep that path; once it is a directory, the unified
+    /// config root owns the fallback file instead.
+    fn config_path_for_home(home: &Path) -> PathBuf {
+        let legacy = home.join(".tokscale");
+        if legacy.is_dir() {
+            home.join(".config").join("tokscale").join(CONFIG_FILENAME)
+        } else {
+            legacy
+        }
     }
 
-    fn load_from_path(path: Option<&Path>) -> Self {
-        path.and_then(|path| fs::read_to_string(path).ok())
+    fn config_path_for_override(config_dir: &Path) -> PathBuf {
+        config_dir.join(CONFIG_FILENAME)
+    }
+
+    fn config_path() -> Option<PathBuf> {
+        if let Some(config_dir) = std::env::var_os("TOKSCALE_CONFIG_DIR") {
+            if !config_dir.is_empty() {
+                return Some(Self::config_path_for_override(Path::new(&config_dir)));
+            }
+        }
+        crate::paths::home_dir().map(|home| Self::config_path_for_home(&home))
+    }
+
+    fn load_from_path(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
             .and_then(|content| toml::from_str(&content).ok())
             .unwrap_or_default()
     }
 
     pub fn load() -> &'static TokscaleConfig {
         CONFIG.get_or_init(|| {
-            // Unit tests must not make their first irreversible OnceLock read
-            // from a developer's ~/.tokscale. Parser tests use
-            // `load_from_path` with a TempDir when they need disk coverage;
-            // widget tests get a deterministic empty config instead.
-            #[cfg(test)]
-            {
-                Self::default()
-            }
-            #[cfg(not(test))]
-            {
-                Self::load_from_path(Self::config_path().as_deref())
-            }
+            Self::config_path()
+                .as_deref()
+                .map(Self::load_from_path)
+                .unwrap_or_default()
         })
     }
 
@@ -123,7 +137,7 @@ claude = "My Claude"
         )
         .unwrap();
 
-        let config = TokscaleConfig::load_from_path(Some(&path));
+        let config = TokscaleConfig::load_from_path(&path);
         assert_eq!(
             config.get_provider_color("Anthropic"),
             Some(Color::Rgb(18, 52, 86))
@@ -132,9 +146,37 @@ claude = "My Claude"
     }
 
     #[test]
+    fn config_path_keeps_legacy_file_when_no_directory_conflict_exists() {
+        let temp = TempDir::new().unwrap();
+        assert_eq!(
+            TokscaleConfig::config_path_for_home(temp.path()),
+            temp.path().join(".tokscale")
+        );
+    }
+
+    #[test]
+    fn config_path_uses_unified_fallback_when_legacy_path_is_a_directory() {
+        let temp = TempDir::new().unwrap();
+        fs::create_dir(temp.path().join(".tokscale")).unwrap();
+        assert_eq!(
+            TokscaleConfig::config_path_for_home(temp.path()),
+            temp.path().join(".config/tokscale/config.toml")
+        );
+    }
+
+    #[test]
+    fn config_path_override_uses_config_root_without_reading_home() {
+        let temp = TempDir::new().unwrap();
+        assert_eq!(
+            TokscaleConfig::config_path_for_override(temp.path()),
+            temp.path().join("config.toml")
+        );
+    }
+
+    #[test]
     fn load_from_path_uses_defaults_for_missing_file() {
         let temp = TempDir::new().unwrap();
-        let config = TokscaleConfig::load_from_path(Some(&temp.path().join("missing.toml")));
+        let config = TokscaleConfig::load_from_path(&temp.path().join("missing.toml"));
         assert!(config.colors.providers.is_empty());
         assert!(config.display_names.clients.is_empty());
     }

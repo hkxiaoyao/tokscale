@@ -967,33 +967,41 @@ mod tests {
     use tempfile::TempDir;
 
     /// Environment variables are process-global, so every cache test captures
-    /// and restores the complete path-resolution set. Dropping this guard on
-    /// unwind is what keeps a failed test from poisoning the next serial test
-    /// with a deleted temporary HOME.
+    /// and restores each key it touches. Dropping this guard on unwind is what
+    /// keeps a failed serial test from poisoning the next one with a deleted
+    /// temporary HOME or config root.
+    ///
+    /// SAFETY: callers must keep this guard alive for the whole test and mark
+    /// the test `#[serial]`; environment mutation is process-global and cannot
+    /// protect concurrent non-serial tests or child processes.
     struct TestEnvGuard(Vec<(&'static str, Option<OsString>)>);
 
     impl TestEnvGuard {
         fn new() -> Self {
-            Self(
-                ["HOME", "XDG_CONFIG_HOME", "TOKSCALE_CONFIG_DIR"]
-                    .into_iter()
-                    .map(|key| (key, std::env::var_os(key)))
-                    .collect(),
-            )
+            Self(Vec::new())
         }
 
-        fn set(&self, key: &'static str, value: impl AsRef<OsStr>) {
+        fn capture(&mut self, key: &'static str) {
+            if self.0.iter().any(|(captured, _)| *captured == key) {
+                return;
+            }
+            self.0.push((key, std::env::var_os(key)));
+        }
+
+        fn set(&mut self, key: &'static str, value: impl AsRef<OsStr>) {
+            self.capture(key);
             unsafe { std::env::set_var(key, value) };
         }
 
-        fn remove(&self, key: &'static str) {
+        fn remove(&mut self, key: &'static str) {
+            self.capture(key);
             unsafe { std::env::remove_var(key) };
         }
     }
 
     impl Drop for TestEnvGuard {
         fn drop(&mut self) {
-            for (key, value) in self.0.drain(..) {
+            for (key, value) in self.0.drain(..).rev() {
                 unsafe {
                     match value {
                         Some(value) => std::env::set_var(key, value),
@@ -1005,7 +1013,18 @@ mod tests {
     }
 
     fn isolated_env(home: &TempDir) -> TestEnvGuard {
-        let env = TestEnvGuard::new();
+        let mut env = TestEnvGuard::new();
+        env.set("HOME", home.path());
+        env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
+        env.set("TOKSCALE_CONFIG_DIR", home.path().join("config"));
+        env
+    }
+
+    /// The legacy dot-cache probe is intentionally Unix-only: on Windows,
+    /// dirs cannot redirect `home_dir()` from a POSIX-shaped HOME value.
+    #[cfg(unix)]
+    fn isolated_env_for_legacy_dot_cache(home: &TempDir) -> TestEnvGuard {
+        let mut env = TestEnvGuard::new();
         env.set("HOME", home.path());
         env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
         env.remove("TOKSCALE_CONFIG_DIR");
@@ -1013,7 +1032,7 @@ mod tests {
     }
 
     fn isolated_env_with_config(home: &TempDir, config: &TempDir) -> TestEnvGuard {
-        let env = TestEnvGuard::new();
+        let mut env = TestEnvGuard::new();
         env.set("HOME", home.path());
         env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
         env.set("TOKSCALE_CONFIG_DIR", config.path());
@@ -1729,8 +1748,11 @@ mod tests {
     #[cfg(unix)]
     #[serial]
     fn load_cache_falls_back_to_legacy_dot_cache_path() {
+        // This migration probe must stay Unix-only: Windows resolves HOME via
+        // the native profile API, so a POSIX-shaped temporary HOME cannot
+        // redirect the legacy `~/.cache/tokscale` path safely.
         let temp_dir = TempDir::new().unwrap();
-        let _env = isolated_env(&temp_dir);
+        let _env = isolated_env_for_legacy_dot_cache(&temp_dir);
 
         let legacy_path = temp_dir.path().join(".cache/tokscale/tui-data-cache.json");
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();

@@ -2589,7 +2589,44 @@ mod tests {
     use crate::tui::data::{DailyModelInfo, DailySourceInfo, ModelUsage, TokenBreakdown};
     use chrono::{NaiveDate, NaiveDateTime};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::OsString;
     use std::{env, fs};
+    use tempfile::TempDir;
+
+    /// Panic-safe process environment isolation for tests that persist settings
+    /// or subscription usage. SAFETY: callers must keep it alive for the whole
+    /// `#[serial]` test; it cannot isolate concurrent tests or child processes.
+    struct TestEnvGuard(Vec<(&'static str, Option<OsString>)>);
+
+    impl TestEnvGuard {
+        fn isolated(root: &TempDir) -> Self {
+            let mut guard = Self(Vec::new());
+            guard.set("HOME", root.path());
+            guard.set("XDG_CONFIG_HOME", root.path().join(".xdg-config"));
+            guard.set("TOKSCALE_CONFIG_DIR", root.path());
+            guard
+        }
+
+        fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
+            if !self.0.iter().any(|(captured, _)| *captured == key) {
+                self.0.push((key, env::var_os(key)));
+            }
+            unsafe { env::set_var(key, value) };
+        }
+    }
+
+    impl Drop for TestEnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..).rev() {
+                unsafe {
+                    match value {
+                        Some(value) => env::set_var(key, value),
+                        None => env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_tab_all() {
@@ -2884,10 +2921,7 @@ mod tests {
     #[serial_test::serial]
     fn app_uses_saved_theme_when_cli_theme_is_absent() {
         let temp = tempfile::TempDir::new().unwrap();
-        let previous_config_dir = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let _env = TestEnvGuard::isolated(&temp);
         fs::write(
             temp.path().join("settings.json"),
             r#"{"colorPalette":"halloween"}"#,
@@ -2906,12 +2940,6 @@ mod tests {
         };
         let app = App::new_with_cached_data(config, None).unwrap();
 
-        unsafe {
-            match previous_config_dir {
-                Some(value) => env::set_var("TOKSCALE_CONFIG_DIR", value),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
         assert_eq!(app.theme.name, ThemeName::Halloween);
     }
 
@@ -2919,10 +2947,7 @@ mod tests {
     #[serial_test::serial]
     fn app_explicit_cli_theme_overrides_saved_theme() {
         let temp = tempfile::TempDir::new().unwrap();
-        let previous_config_dir = env::var_os("TOKSCALE_CONFIG_DIR");
-        unsafe {
-            env::set_var("TOKSCALE_CONFIG_DIR", temp.path());
-        }
+        let _env = TestEnvGuard::isolated(&temp);
         fs::write(
             temp.path().join("settings.json"),
             r#"{"colorPalette":"halloween"}"#,
@@ -2941,12 +2966,6 @@ mod tests {
         };
         let app = App::new_with_cached_data(config, None).unwrap();
 
-        unsafe {
-            match previous_config_dir {
-                Some(value) => env::set_var("TOKSCALE_CONFIG_DIR", value),
-                None => env::remove_var("TOKSCALE_CONFIG_DIR"),
-            }
-        }
         assert_eq!(app.theme.name, ThemeName::Blue);
     }
 
@@ -4173,7 +4192,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_fetches_usage() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         app.usage_fetcher = sample_usage_fetcher;
         app.current_tab = Tab::Usage;
@@ -4195,7 +4217,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_reports_fetch_failure_diagnostic() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         app.usage_fetcher = failing_usage_fetcher;
         app.current_tab = Tab::Usage;
@@ -4212,7 +4237,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_refresh_usage_tab_keeps_partial_fetch_diagnostic() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         app.usage_fetcher = partial_usage_fetcher;
         app.current_tab = Tab::Usage;
@@ -4387,7 +4415,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_auto_refresh_toggle() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         let initial = app.auto_refresh;
         app.handle_key_event(key_with_mod(KeyCode::Char('R'), KeyModifiers::SHIFT));
@@ -4395,7 +4426,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_enabling_auto_refresh_waits_for_next_interval() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         app.auto_refresh = false;
         app.auto_refresh_interval = Duration::from_secs(60);
@@ -4410,7 +4444,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_handle_key_increase_decrease_refresh() {
+        let temp = TempDir::new().unwrap();
+        let _env = TestEnvGuard::isolated(&temp);
         let mut app = make_app();
         let initial_interval = app.auto_refresh_interval;
 
