@@ -961,56 +961,11 @@ pub fn save_cached_data(
 mod tests {
     use super::*;
     use serial_test::serial;
-    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::TempDir;
 
-    /// Environment variables are process-global, so every cache test captures
-    /// and restores each key it touches. Dropping this guard on unwind is what
-    /// keeps a failed serial test from poisoning the next one with a deleted
-    /// temporary HOME or config root.
-    ///
-    /// SAFETY: callers must keep this guard alive for the whole test and mark
-    /// the test `#[serial]`; environment mutation is process-global and cannot
-    /// protect concurrent non-serial tests or child processes.
-    struct TestEnvGuard(Vec<(&'static str, Option<OsString>)>);
-
-    impl TestEnvGuard {
-        fn new() -> Self {
-            Self(Vec::new())
-        }
-
-        fn capture(&mut self, key: &'static str) {
-            if self.0.iter().any(|(captured, _)| *captured == key) {
-                return;
-            }
-            self.0.push((key, std::env::var_os(key)));
-        }
-
-        fn set(&mut self, key: &'static str, value: impl AsRef<OsStr>) {
-            self.capture(key);
-            unsafe { std::env::set_var(key, value) };
-        }
-
-        fn remove(&mut self, key: &'static str) {
-            self.capture(key);
-            unsafe { std::env::remove_var(key) };
-        }
-    }
-
-    impl Drop for TestEnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.0.drain(..).rev() {
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-    }
+    use crate::test_env::TestEnvGuard;
 
     fn isolated_env(home: &TempDir) -> TestEnvGuard {
         let mut env = TestEnvGuard::new();
@@ -1020,9 +975,9 @@ mod tests {
         env
     }
 
-    /// The legacy dot-cache probe is intentionally Unix-only: on Windows,
-    /// dirs cannot redirect `home_dir()` from a POSIX-shaped HOME value.
-    #[cfg(unix)]
+    /// Remove the explicit root only for this migration probe: the legacy
+    /// fallback is intentionally suppressed whenever a caller selects an
+    /// isolated config root.
     fn isolated_env_for_legacy_dot_cache(home: &TempDir) -> TestEnvGuard {
         let mut env = TestEnvGuard::new();
         env.set("HOME", home.path());
@@ -1037,6 +992,25 @@ mod tests {
         env.set("XDG_CONFIG_HOME", home.path().join(".xdg-config"));
         env.set("TOKSCALE_CONFIG_DIR", config.path());
         env
+    }
+
+    #[test]
+    #[serial]
+    fn default_cache_resolution_uses_redirected_profile_roots() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut env = TestEnvGuard::new();
+        env.set("HOME", temp_dir.path());
+        let xdg = temp_dir.path().join(".xdg-config");
+        env.set("XDG_CONFIG_HOME", &xdg);
+        env.remove("TOKSCALE_CONFIG_DIR");
+
+        let resolved = cache_dir().unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(resolved, temp_dir.path().join(".config/tokscale/cache"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(resolved, xdg.join("tokscale/cache"));
+        #[cfg(windows)]
+        assert!(resolved.ends_with(PathBuf::from("tokscale/cache")));
     }
 
     /// Build a unified filter set. Pass `synthetic=true` to include
@@ -1745,12 +1719,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     #[serial]
     fn load_cache_falls_back_to_legacy_dot_cache_path() {
-        // This migration probe must stay Unix-only: Windows resolves HOME via
-        // the native profile API, so a POSIX-shaped temporary HOME cannot
-        // redirect the legacy `~/.cache/tokscale` path safely.
+        // The explicit-root guard is removed only for this migration probe;
+        // every canonical cache test remains pinned to its temporary root.
         let temp_dir = TempDir::new().unwrap();
         let _env = isolated_env_for_legacy_dot_cache(&temp_dir);
 

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -2144,13 +2145,18 @@ impl App {
     }
 
     fn export_to_json(&mut self) {
+        self.export_to_json_at(Path::new("."));
+    }
+
+    fn export_to_json_at(&mut self, destination: &Path) {
         let filename = format!(
             "tokscale-export-{}.json",
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         );
+        let path = destination.join(&filename);
 
         match super::export::build_export_json(&self.data) {
-            Ok(json) => match std::fs::write(&filename, json) {
+            Ok(json) => match std::fs::write(&path, json) {
                 Ok(_) => self.set_status(&format!("Exported to {}", filename)),
                 Err(e) => self.set_status(&format!("Export failed: {}", e)),
             },
@@ -2589,44 +2595,10 @@ mod tests {
     use crate::tui::data::{DailyModelInfo, DailySourceInfo, ModelUsage, TokenBreakdown};
     use chrono::{NaiveDate, NaiveDateTime};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::ffi::OsString;
-    use std::{env, fs};
+    use std::fs;
     use tempfile::TempDir;
 
-    /// Panic-safe process environment isolation for tests that persist settings
-    /// or subscription usage. SAFETY: callers must keep it alive for the whole
-    /// `#[serial]` test; it cannot isolate concurrent tests or child processes.
-    struct TestEnvGuard(Vec<(&'static str, Option<OsString>)>);
-
-    impl TestEnvGuard {
-        fn isolated(root: &TempDir) -> Self {
-            let mut guard = Self(Vec::new());
-            guard.set("HOME", root.path());
-            guard.set("XDG_CONFIG_HOME", root.path().join(".xdg-config"));
-            guard.set("TOKSCALE_CONFIG_DIR", root.path());
-            guard
-        }
-
-        fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
-            if !self.0.iter().any(|(captured, _)| *captured == key) {
-                self.0.push((key, env::var_os(key)));
-            }
-            unsafe { env::set_var(key, value) };
-        }
-    }
-
-    impl Drop for TestEnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.0.drain(..).rev() {
-                unsafe {
-                    match value {
-                        Some(value) => env::set_var(key, value),
-                        None => env::remove_var(key),
-                    }
-                }
-            }
-        }
-    }
+    use crate::test_env::TestEnvGuard;
 
     #[test]
     fn test_tab_all() {
@@ -4156,16 +4128,22 @@ mod tests {
     // ── handle_key_event: export ────────────────────────────────────
 
     #[test]
-    fn test_handle_key_export() {
+    fn test_export_to_json_uses_destination() {
+        let temp = TempDir::new().unwrap();
         let mut app = make_app();
-        app.handle_key_event(key(KeyCode::Char('e')));
-        assert!(app.status_message.is_some());
+        app.export_to_json_at(temp.path());
         let msg = app.status_message.as_ref().unwrap();
-        assert!(
-            msg.contains("Exported to") || msg.contains("Export failed"),
-            "unexpected status: {}",
-            msg
-        );
+        assert!(msg.starts_with("Exported to"), "unexpected status: {msg}");
+        let exports: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(exports.len(), 1);
+        assert!(exports[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("tokscale-export-"));
     }
 
     // ── handle_key_event: refresh ───────────────────────────────────

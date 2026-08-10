@@ -6,6 +6,8 @@ mod cursor;
 mod device;
 mod paths;
 mod process_liveness;
+#[cfg(test)]
+mod test_env;
 mod trae;
 mod tui;
 mod warp;

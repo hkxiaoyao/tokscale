@@ -230,11 +230,7 @@ pub(crate) fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
 }
 
 pub fn get_model_color(model: &str) -> Color {
-    get_model_color_with_config(model, TokscaleConfig::load())
-}
-
-pub(crate) fn get_model_color_with_config(model: &str, config: &TokscaleConfig) -> Color {
-    get_provider_shade_with_config(get_provider_from_model(model), 0, config)
+    get_provider_shade(get_provider_from_model(model), 0)
 }
 
 /// Maps a lowercased provider id to its built-in vendor shade ramp, or `None`
@@ -263,11 +259,9 @@ fn known_provider_palette(provider_lower: &str) -> Option<&'static [(u8, u8, u8)
 /// vendor palette of their own and return `false`, so callers can color by the
 /// model's own vendor instead of the neutral "unknown" gray.
 pub fn provider_has_palette(provider: &str) -> bool {
-    provider_has_palette_with_config(provider, TokscaleConfig::load())
-}
-
-pub(crate) fn provider_has_palette_with_config(provider: &str, config: &TokscaleConfig) -> bool {
-    config.get_provider_color(provider).is_some()
+    TokscaleConfig::load()
+        .get_provider_color(provider)
+        .is_some()
         || known_provider_palette(&provider.to_lowercase()).is_some()
 }
 
@@ -275,15 +269,7 @@ pub(crate) fn provider_has_palette_with_config(provider: &str, config: &Tokscale
 /// Honors `[colors.providers]` config overrides at every rank by deriving
 /// a 7-step lighten-to-white palette from the override base color.
 pub fn get_provider_shade(provider: &str, rank: usize) -> Color {
-    get_provider_shade_with_config(provider, rank, TokscaleConfig::load())
-}
-
-pub(crate) fn get_provider_shade_with_config(
-    provider: &str,
-    rank: usize,
-    config: &TokscaleConfig,
-) -> Color {
-    if let Some(base) = config.get_provider_color(provider) {
+    if let Some(base) = TokscaleConfig::load().get_provider_color(provider) {
         return shade_from_base(base, rank);
     }
 
@@ -484,10 +470,7 @@ pub fn get_provider_from_model(model: &str) -> &'static str {
 }
 
 pub fn get_client_color(client: &str) -> Color {
-    get_client_color_with_config(client, TokscaleConfig::load())
-}
-
-pub(crate) fn get_client_color_with_config(client: &str, config: &TokscaleConfig) -> Color {
+    let config = TokscaleConfig::load();
     if let Some(color) = config.get_client_color(client) {
         return color;
     }
@@ -524,10 +507,7 @@ fn registered_compact_client_display_name(client: &str) -> Option<&'static str> 
 }
 
 pub fn get_client_display_name(client: &str) -> String {
-    get_client_display_name_with_config(client, TokscaleConfig::load())
-}
-
-pub(crate) fn get_client_display_name_with_config(client: &str, config: &TokscaleConfig) -> String {
+    let config = TokscaleConfig::load();
     if let Some(name) = config.get_client_display_name(client) {
         return name.to_string();
     }
@@ -537,13 +517,7 @@ pub(crate) fn get_client_display_name_with_config(client: &str, config: &Tokscal
 }
 
 pub fn get_compact_client_display_name(client: &str) -> String {
-    get_compact_client_display_name_with_config(client, TokscaleConfig::load())
-}
-
-pub(crate) fn get_compact_client_display_name_with_config(
-    client: &str,
-    config: &TokscaleConfig,
-) -> String {
+    let config = TokscaleConfig::load();
     if let Some(name) = config.get_client_display_name(client) {
         return name.to_string();
     }
@@ -553,13 +527,7 @@ pub(crate) fn get_compact_client_display_name_with_config(
 }
 
 pub fn get_provider_display_name(provider: &str) -> String {
-    get_provider_display_name_with_config(provider, TokscaleConfig::load())
-}
-
-pub(crate) fn get_provider_display_name_with_config(
-    provider: &str,
-    config: &TokscaleConfig,
-) -> String {
+    let config = TokscaleConfig::load();
     if let Some(name) = config.get_provider_display_name(provider) {
         return name.to_string();
     }
@@ -661,28 +629,6 @@ fn capitalize_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Keep widget tests pure: the production wrappers still exercise the
-    // OnceLock-backed loader, while these adapters inject an empty config.
-    fn test_config() -> TokscaleConfig {
-        TokscaleConfig::default()
-    }
-
-    fn get_model_color(model: &str) -> Color {
-        super::get_model_color_with_config(model, &test_config())
-    }
-
-    fn get_provider_shade(provider: &str, rank: usize) -> Color {
-        super::get_provider_shade_with_config(provider, rank, &test_config())
-    }
-
-    fn provider_has_palette(provider: &str) -> bool {
-        super::provider_has_palette_with_config(provider, &test_config())
-    }
-
-    fn get_provider_display_name(provider: &str) -> String {
-        super::get_provider_display_name_with_config(provider, &test_config())
-    }
 
     #[test]
     fn registered_client_display_names_cover_the_core_registry() {
@@ -862,19 +808,6 @@ mod tests {
     fn shade_from_base_passes_through_non_rgb() {
         // Indexed terminal colors can't be lightened channel-wise — return as-is.
         assert_eq!(shade_from_base(Color::Indexed(42), 5), Color::Indexed(42));
-    }
-
-    #[test]
-    fn provider_shade_with_config_uses_injected_override() {
-        let mut config = TokscaleConfig::default();
-        config
-            .colors
-            .providers
-            .insert("anthropic".to_string(), "#123456".to_string());
-        assert_eq!(
-            super::get_provider_shade_with_config("anthropic", 0, &config),
-            Color::Rgb(18, 52, 86)
-        );
     }
 
     #[test]
