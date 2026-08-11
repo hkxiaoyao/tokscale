@@ -529,15 +529,6 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<()> {
-        // Unit tests must never write the developer's default settings file.
-        // Persistence tests opt into a TempDir through TOKSCALE_CONFIG_DIR;
-        // every other test gets a successful no-op instead of silently
-        // persisting process-global test state.
-        #[cfg(test)]
-        if !crate::paths::is_config_dir_overridden() {
-            return Ok(());
-        }
-
         let path = Self::config_path()?;
         let content = serde_json::to_string_pretty(self)?;
 

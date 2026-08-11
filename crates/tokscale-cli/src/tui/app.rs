@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -359,6 +359,8 @@ pub struct App {
     pub hide_usage_emails: bool,
     pub codex_login_lines: Vec<String>,
     pub(crate) codex_login_outcome: Option<CodexLoginOutcome>,
+    #[cfg(test)]
+    export_destination: Option<std::path::PathBuf>,
 
     pub usage_fetch_attempted: bool,
     usage_rx: Option<std::sync::mpsc::Receiver<UsageFetchReport>>,
@@ -510,6 +512,8 @@ impl App {
             hide_usage_emails: true,
             codex_login_lines: Vec::new(),
             codex_login_outcome: None,
+            #[cfg(test)]
+            export_destination: None,
             usage_fetch_attempted: false,
             usage_rx: None,
             usage_fetch_preserve_status: false,
@@ -2145,7 +2149,19 @@ impl App {
     }
 
     fn export_to_json(&mut self) {
-        self.export_to_json_at(Path::new("."));
+        #[cfg(test)]
+        let destination = self
+            .export_destination
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        #[cfg(not(test))]
+        let destination = PathBuf::from(".");
+        self.export_to_json_at(&destination);
+    }
+
+    #[cfg(test)]
+    fn set_export_destination_for_test(&mut self, destination: &Path) {
+        self.export_destination = Some(destination.to_path_buf());
     }
 
     fn export_to_json_at(&mut self, destination: &Path) {
@@ -4131,7 +4147,8 @@ mod tests {
     fn test_export_to_json_uses_destination() {
         let temp = TempDir::new().unwrap();
         let mut app = make_app();
-        app.export_to_json_at(temp.path());
+        app.set_export_destination_for_test(temp.path());
+        app.handle_key_event(key(KeyCode::Char('e')));
         let msg = app.status_message.as_ref().unwrap();
         assert!(msg.starts_with("Exported to"), "unexpected status: {msg}");
         let exports: Vec<_> = std::fs::read_dir(temp.path())

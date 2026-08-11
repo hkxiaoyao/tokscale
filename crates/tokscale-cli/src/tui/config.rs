@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-#[cfg(not(test))]
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use ratatui::style::Color;
@@ -35,8 +33,7 @@ pub struct DisplayNamesConfig {
 }
 
 impl TokscaleConfig {
-    #[cfg(not(test))]
-    fn config_path() -> Option<PathBuf> {
+    fn config_path() -> Option<std::path::PathBuf> {
         crate::paths::home_dir().map(|home| home.join(".tokscale"))
     }
 
@@ -44,6 +41,14 @@ impl TokscaleConfig {
         fs::read_to_string(path)
             .ok()
             .and_then(|content| toml::from_str(&content).ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_current() -> Self {
+        Self::config_path()
+            .as_deref()
+            .map(Self::load_from_path)
             .unwrap_or_default()
     }
 
@@ -132,6 +137,29 @@ claude = "My Claude"
             Some(Color::Rgb(18, 52, 86))
         );
         assert_eq!(config.get_client_display_name("CLAUDE"), Some("My Claude"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn load_current_reads_the_resolved_home_config_without_touching_once_lock() {
+        let temp = TempDir::new().unwrap();
+        let mut env = crate::test_env::TestEnvGuard::new();
+        env.set("HOME", temp.path());
+        env.remove("TOKSCALE_CONFIG_DIR");
+        fs::write(
+            temp.path().join(".tokscale"),
+            r##"[colors.providers]
+anthropic = "#123456"
+"##,
+        )
+        .unwrap();
+
+        let current = TokscaleConfig::load_current();
+        assert_eq!(
+            current.get_provider_color("anthropic"),
+            Some(Color::Rgb(18, 52, 86))
+        );
+        assert!(TokscaleConfig::load().colors.providers.is_empty());
     }
 
     #[test]

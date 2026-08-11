@@ -996,7 +996,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn default_cache_resolution_uses_redirected_profile_roots() {
+    fn default_cache_resolution_matches_platform_contract() {
         let temp_dir = TempDir::new().unwrap();
         let mut env = TestEnvGuard::new();
         env.set("HOME", temp_dir.path());
@@ -1010,7 +1010,7 @@ mod tests {
         #[cfg(all(unix, not(target_os = "macos")))]
         assert_eq!(resolved, xdg.join("tokscale/cache"));
         #[cfg(windows)]
-        assert!(resolved.ends_with(PathBuf::from("tokscale/cache")));
+        assert_eq!(resolved, dirs::config_dir().unwrap().join("tokscale/cache"));
     }
 
     /// Build a unified filter set. Pass `synthetic=true` to include

@@ -565,6 +565,7 @@ mod tests {
         env.set("XDG_CONFIG_HOME", temp.path().join(".xdg-config"));
         env.remove("TOKSCALE_CONFIG_DIR");
 
+        assert!(cache_path().is_none());
         save_cache(&[sample_output("Codex")]);
         clear_cache();
         assert!(!temp.path().join(".xdg-config/tokscale/cache").exists());
@@ -577,18 +578,14 @@ mod tests {
         let mut env = TestEnvGuard::new();
         env.set("TOKSCALE_CONFIG_DIR", temp.path());
         let data = vec![sample_output("Codex")];
+        let expected = temp.path().join("cache/subscription-usage-cache.json");
 
+        assert_eq!(cache_path(), Some(expected.clone()));
         save_cache(&data);
         assert_eq!(load_cache().unwrap().len(), 1);
-        assert!(temp
-            .path()
-            .join("cache/subscription-usage-cache.json")
-            .exists());
+        assert!(expected.exists());
         clear_cache();
-        assert!(!temp
-            .path()
-            .join("cache/subscription-usage-cache.json")
-            .exists());
+        assert!(!expected.exists());
     }
 
     #[test]
